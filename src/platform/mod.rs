@@ -1,12 +1,10 @@
-//! OS integration: single instance, autostart, window visibility, device
-//! change notifications, opening folders and links.
+//! OS integration: single instance, autostart, working-set trim, clipboard,
+//! device change notifications, opening folders and links.
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
-#[cfg(windows)]
-pub mod quick_settings;
 
 #[cfg(not(windows))]
 mod unix;

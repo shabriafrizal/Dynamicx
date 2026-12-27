@@ -1,130 +1,95 @@
-# Easy MIC Booster
+<p align="center">
+  <img src="res/logo.png" alt="Dynamicx" width="420" />
+</p>
 
-System-level microphone gain and high-quality audio processing for Windows (Linux and macOS: experimental).
-Captures microphone input (WASAPI on Windows, ALSA/PipeWire on Linux, CoreAudio on macOS), applies a DSP chain — Noise Suppression, Equalizer, Noise Gate, Compressor, Limiter — and routes the result to a virtual audio device such as VB-CABLE.
-
-**[Download](https://github.com/SeiyaFunaokaJP/Easy-MIC-Booster/releases/latest)** | **[Documentation](https://seiyafunaokajp.github.io/Easy-MIC-Booster/)**
-
-![Easy MIC Booster main window](docs/images/app_top.png)
+<p align="center">A fast, low-idle-RAM microphone booster, AI denoiser &amp; parametric EQ written in Rust</p>
 
 ## Features
+- **Zero-OpenGL Poppins UI (`winit` + `softbuffer` + `fontdue`):** tactile studio layout with embedded **Poppins** typography, crisp anti-aliased vector icons, guided `MIC → OUTPUT` routing bar, quick gain chips (`0`, `+6`, `+12`, `+18`, `+24`), rounded RTA spectrum bars, frequency zone labels (`Bass`, `Warmth`, `Voice`, `Presence`, `Air`), numbered EQ band nodes with floating readouts, live signal-flow strip, and **5 switchable themes** (`Neutral Dark`, `Neutral Light`, `Gothic`, `Matcha`, `Warm Stone`).
+- **Ultra-low idle RAM (<20 MB target — ~0.9 MB measured in tray):** NO browser engine and NO OpenGL/`wgpu` GPU drivers loaded. Hiding to the system tray destroys the OS window, framebuffer, and cached fonts, delays startup update checks until the window opens, and trims the Windows working set.
+- **Full real-time DSP chain (`cpal` + `realfft` + `nnnoiseless` + lazy `DeepFilterNet3`):**
+  - **Software Amplifier:** `-30 dB` to `+50 dB` gain (unlockable up to `+100 dB`) with click-free ramping.
+  - **Parametric EQ:** up to 16 bands (`Peak`, `Low Shelf`, `High Shelf`, `High Pass`, `Low Pass`) with real RBJ biquad response curve, dashed master-gain reference line, and live 2048-pt RTA spectrum.
+  - **Noise Removal:** choose `Light` (spectral), `Balanced` (RNNoise), or `Studio AI` (lazy-loaded DeepFilterNet3) with a live `Voice Detected` indicator.
+  - **Silence Gate:** 1-click toggle, hysteresis + hold (no word-ending chatter), live detector level bar, white threshold marker, and `OPEN` / `CLOSED` / `OFF` badge.
+  - **Voice Leveler & Look-Ahead Limiter:** smooth speech leveling with live reduction meter and configurable ceiling (`-12.0` to `-0.1 dB`).
+- **Presets & device profiles:** built-in and user presets with unsaved-change protection (`*` marker, revert, overwrite warnings), plus saved input/output device pairs.
+- **System tray & autostart:** left-click tray icon to show/hide, right-click for full quick controls (Boost, Noise Suppression, Gain, Presets, Profiles, Input/Output Devices) even while the window is destroyed, plus `--minimized` startup support.
+- **Auto-update checker & migration:** checks GitHub Releases when the UI opens (or on demand in Settings) and non-destructively copies existing Easy MIC Booster settings, presets, and profiles on first launch.
 
-| Module | Description |
-|--------|-------------|
-| Software Amplifier | Boosts microphone level beyond the OS gain limit |
-| Noise Suppression | Removes fans, keystrokes, and other background noise even while you speak; choose Light (spectral), Standard (RNNoise) or High quality (DeepFilterNet3), all built in |
-| Noise Gate | Suppresses ambient noise, keyboard sounds, and breath |
-| Equalizer | Multi-band EQ for tailoring vocal tone |
-| Compressor | Evens out your voice: quiet words get louder and loud ones softer |
-| Limiter | Prevents clipping at high gain settings |
-| Virtual device routing | Sends processed audio to VB-CABLE or any virtual input |
-| Presets & device profiles | Built-in and user presets (unsaved changes are shown, never silently lost); input/output pairs saved as profiles |
-| Tray quick controls | Toggle boost / noise suppression, change gain, presets, profiles and devices from the tray menu |
-| Languages | English, 日本語, 简体中文, 繁體中文, 한국어, Deutsch, Français, Español |
+## Supported Platforms
+| OS | Support |
+| ------------- |:-------:|
+| Windows | ✅ |
+| Linux | 🆗 |
+| macOS | 🆗 |
 
-## What's new in 2.0
+✅ = Tested and working &nbsp; 🆗 = Supported by backend (working-set trim & Registry autostart are Windows-only; `DeepFilterNet3` is excluded on ARM64 Windows)
 
-- Rewritten in Rust: a single ~14 MB executable, no .NET runtime.
-- Much lower load: hidden in the tray it uses about 0.3% of one CPU core with noise suppression on (v1.x: ~8–11%). The whole DSP chain costs 0.16% of a core, 0.72% with noise suppression.
-- New UI: real EQ response curve with live spectrum, point inspector, gate meter with a draggable threshold, clearer preset management.
-- Tray menu for quick changes; `--minimized` start; Windows ARM64 build; experimental Linux and macOS builds.
-- Settings, presets and device profiles from v1.x are imported automatically.
+## DSP Processing Chain
+Processed on the capture thread in 480-sample (10 ms) blocks at 48 kHz mono:
 
-## Prerequisites
+| Stage | Module | Purpose | Resource Profile |
+| ----- | ------ | ------- | ---------------- |
+| 1 | **Noise Removal** | Removes fans, hum, keystrokes & background noise | `Light` ≈ minimal CPU · `Balanced` (RNNoise) ≈ low · `Studio AI` (DeepFilterNet3) ≈ lazy-loaded (~25 MB while active) |
+| 2 | **Voice Tone (EQ)** | Up to 16 biquad bands (`f64` state for stability) | Negligible CPU, zero idle overhead |
+| 3 | **Gain** | Software mic boost (`-30` to `+50` / `+100 dB`) | Smoothed per block, no zipper noise |
+| 4 | **Silence Gate** | Hysteresis + 120 ms hold to mute room noise | Negligible CPU |
+| 5 | **Voice Leveler** | Balances quiet and loud speech | Negligible CPU |
+| 6 | **Limiter** | Look-ahead peak cap below chosen ceiling | Prevents clipping at high gain |
 
-- **Windows 10/11** (x64, x86 or ARM64)
-- **VB-CABLE** (<https://vb-audio.com/Cable/>) or another virtual audio device
+## Virtual Microphone Routing
+Route processed audio to any virtual microphone so Discord, OBS, Zoom, or games receive the cleaned and boosted signal:
 
-### Linux and macOS (experimental)
-
-Linux (x64 / ARM64) and macOS (Apple Silicon / Intel) builds are published as `.tar.gz` archives containing a single `EasyMICBooster` binary. They are less tested than the Windows version, and the macOS binary is not signed.
-
-- **Linux**: needs GTK 3 and libayatana-appindicator3 (for the tray icon). Audio goes through ALSA, so with PipeWire/PulseAudio create a virtual sink, start the app with `PULSE_SINK` pointing at it, pick **pulse** (or **default**) as **Output**, and choose *Monitor of EasyMICBooster* as the microphone in the target app:
+- **Windows:** install [VB-CABLE](https://vb-audio.com/Cable/), select **VB-CABLE Input** as **Output** in Dynamicx, and pick **VB-CABLE Output** as your microphone in your voice app.
+- **macOS:** install [BlackHole](https://existential.audio/blackhole/), select it as **Output**, and choose BlackHole as your input device.
+- **Linux (PipeWire / PulseAudio):** create a virtual sink and route Dynamicx into it:
   ```bash
-  pactl load-module module-null-sink sink_name=EasyMICBooster
-  PULSE_SINK=EasyMICBooster ./EasyMICBooster
+  pactl load-module module-null-sink sink_name=Dynamicx
+  PULSE_SINK=Dynamicx ./dynamicx
   ```
-- **macOS**: install [BlackHole](https://existential.audio/blackhole/), select it as **Output**, and choose BlackHole as the microphone in the target app. Because the binary is unsigned, allow it once with `xattr -d com.apple.quarantine EasyMICBooster` (or from System Settings > Privacy & Security).
 
-## Quick Start
+## Controls & Shortcuts
+| Control | Action |
+| ------- | ------ |
+| **Double-click EQ plot** | Add a peaking band at cursor frequency & gain (up to 16 bands) |
+| **Drag EQ node** | Adjust band frequency & gain (shows live tooltip readout) |
+| **Scroll over EQ node** | Adjust band Q factor smoothly |
+| **Right-click / Delete** | Remove hovered or selected EQ band |
+| **Drag `GAIN` handle** | Adjust master gain directly on the graph |
+| **Double-click any slider** | Reset slider to its default value (`0 dB`, `100%`, `Off`, `50%`, `-1 dB`, etc.) |
+| **Left-click tray icon** | Show / hide main window (destroys window & trims RAM when hidden) |
+| **Right-click tray icon** | Quick-switch Boost, Noise Suppression, Gain, Presets, Profiles & Devices |
+| **`Ctrl+V` / `Enter` / `Esc`** | Paste, submit, or dismiss inside preset/profile modals |
 
-1. Install VB-CABLE.
-2. Download the latest release: the installer (`EasyMICBooster-x64-vX.Y.Z-setup.exe`) or the portable zip (`...-portable.zip`, extract anywhere). Use the `arm64` files on Windows on ARM and `x86` only on 32-bit Windows.
-3. Run Easy MIC Booster from the Start menu (or `EasyMICBooster.exe` in the extracted folder).
-4. Select **Input** (your microphone) and **Output** (VB-CABLE Input).
-5. Toggle the switch to **ON**.
-6. In the application you want to use the processed mic in (Discord, OBS, etc.), select **VB-CABLE Output** as the input device.
+## Security & Windows Trust
+Dynamicx runs completely offline except for optional GitHub Releases update checks when the window is opened. It uses passive native OS audio APIs (no keyboard hooks, no browser runtime, no GPU shaders) and keeps all settings, presets, and profiles locally as plain JSON.
 
-## Building
+## Building & Testing
+Requires stable Rust (2021 edition, 1.85+). On Windows, install Visual Studio Build Tools with *Desktop development with C++*.
 
-Requires stable Rust via [rustup](https://rustup.rs/). On Windows, also install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the *Desktop development with C++* workload.
-
-```bash
-git clone https://github.com/SeiyaFunaokaJP/Easy-MIC-Booster.git
-cd Easy-MIC-Booster
-cargo run --release
+```shell
+cargo test
+cargo build --release
 ```
 
-Windows release packages:
+Launch straight into the system tray:
 
 ```powershell
-rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-pc-windows-msvc
-build\build_release.bat
+target\release\dynamicx.exe --minimized
 ```
 
-Outputs are written to `build/zip/`: `EasyMICBooster-{x64,x86,arm64}-vX.Y.Z-portable.zip` and, when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed (`winget install JRSoftware.InnoSetup`), `EasyMICBooster-{x64,x86,arm64}-vX.Y.Z-setup.exe` built by `installer/EasyMICBooster.iss`. Architectures whose Rust target is not installed are skipped with a warning.
+Use a custom config directory (portable mode or testing):
 
-Linux packages (Debian/Ubuntu dependencies shown):
-
-```bash
-sudo apt install build-essential pkg-config libasound2-dev libgtk-3-dev libxdo-dev \
-  libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev libx11-dev \
-  libxcursor-dev libxrandr-dev libxi-dev
-bash build/build_linux.sh
+```powershell
+target\release\dynamicx.exe --config-dir .\portable-config
 ```
 
-> **Note**: The version comes from `version.txt` and must match `version` in `Cargo.toml`. Pushing a `vX.Y.Z` tag builds every platform on GitHub Actions and creates a draft release.
+Config, presets, and device profiles are stored in `%APPDATA%\Dynamicx` on Windows (and the platform config directory elsewhere). Existing Easy MIC Booster (`EasyMICBooster`) configs, presets, and profiles migrate automatically on first launch.
 
-## Documentation
+## License & Credits
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
-Full documentation: **<https://seiyafunaokajp.github.io/Easy-MIC-Booster/>**
-
-- [User Guide](https://seiyafunaokajp.github.io/Easy-MIC-Booster/user-guide) — installation and usage
-- [Features](https://seiyafunaokajp.github.io/Easy-MIC-Booster/features) — audio processing reference
-- [Developer Guide](https://seiyafunaokajp.github.io/Easy-MIC-Booster/developer-guide) — build and contribute
-
-Available in:
-
-* [English](https://seiyafunaokajp.github.io/Easy-MIC-Booster/)
-* [日本語](https://seiyafunaokajp.github.io/Easy-MIC-Booster/ja/)
-* [简体中文](https://seiyafunaokajp.github.io/Easy-MIC-Booster/zh-CN/)
-* [繁體中文](https://seiyafunaokajp.github.io/Easy-MIC-Booster/zh-TW/)
-* [한국어](https://seiyafunaokajp.github.io/Easy-MIC-Booster/ko/)
-* [Deutsch](https://seiyafunaokajp.github.io/Easy-MIC-Booster/de/)
-* [Français](https://seiyafunaokajp.github.io/Easy-MIC-Booster/fr/)
-* [Español](https://seiyafunaokajp.github.io/Easy-MIC-Booster/es/)
-
-## License
-
-This project is licensed under either of
-
-- **MIT License** ([LICENSE-MIT](LICENSE-MIT))
-- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option. Unless you explicitly state otherwise, any contribution you
-submit for inclusion in this project shall be dual-licensed as above, without
-any additional terms or conditions.
-
-Released binaries are self-contained and statically link third-party Rust
-crates. Their copyright notices and license terms are reproduced in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is also shipped
-inside the release packages.
-
-## References
-
-- [egui / eframe](https://github.com/emilk/egui) — immediate-mode GUI
-- [cpal](https://github.com/RustAudio/cpal) — cross-platform audio capture and playback
-- [nnnoiseless](https://github.com/jneem/nnnoiseless) — Rust port of [RNNoise](https://github.com/xiph/rnnoise), used for Standard noise suppression
-- [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) on [tract](https://github.com/sonos/tract) — used for High quality noise suppression
-- [tray-icon](https://github.com/tauri-apps/tray-icon) — system tray icon
-- [VB-CABLE](https://vb-audio.com/Cable/) — Virtual audio device for inter-application audio routing
+- Architecture, UI engine & visual identity modeled after [Harmonyx](https://github.com/shabriafrizal/Harmonyx).
+- DSP & routing backend originally forked from [Easy MIC Booster](https://github.com/SeiyaFunaokaJP/Easy-MIC-Booster).
+- Powered by [`winit`](https://github.com/rust-windowing/winit), [`softbuffer`](https://github.com/rust-windowing/softbuffer), [`fontdue`](https://github.com/mooman219/fontdue), [`cpal`](https://github.com/RustAudio/cpal), [`nnnoiseless`](https://github.com/jneem/nnnoiseless), [`DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet), and [`tray-icon`](https://github.com/tauri-apps/tray-icon).

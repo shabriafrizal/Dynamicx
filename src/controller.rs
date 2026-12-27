@@ -12,13 +12,12 @@ use crate::config::{
     BandType, ConfigStore, DeviceProfile, EqBand, EqMode, Preset, Settings, Sound,
 };
 use crate::dsp::{DspParams, DspShared};
-use crate::i18n::tr;
 
 pub type Shared = Arc<Mutex<Controller>>;
 
 const BUILTIN_PREFIX: &str = "builtin:";
 
-/// Built-in starting points (id, i18n key, preset).
+/// Built-in starting points (id, label, preset).
 pub fn builtin_presets() -> Vec<(&'static str, &'static str, Preset)> {
     let p = |gain: f32, bands: Vec<EqBand>, gate: f32| Preset {
         version: 2,
@@ -37,12 +36,12 @@ pub fn builtin_presets() -> Vec<(&'static str, &'static str, Preset)> {
     use BandType::*;
     let off = crate::dsp::dynamics::GATE_OFF_DB;
     vec![
-        ("flat", "Preset_Flat", p(0.0, vec![], off)),
-        ("boost12", "Preset_Boost12", p(12.0, vec![], off)),
-        ("boost24", "Preset_Boost24", p(24.0, vec![], off)),
+        ("flat", "Flat", p(0.0, vec![], off)),
+        ("boost12", "Boost +12 dB", p(12.0, vec![], off)),
+        ("boost24", "Boost +24 dB", p(24.0, vec![], off)),
         (
             "clear",
-            "Preset_ClearVoice",
+            "Clear Voice",
             p(
                 12.0,
                 vec![
@@ -56,7 +55,7 @@ pub fn builtin_presets() -> Vec<(&'static str, &'static str, Preset)> {
         ),
         (
             "warm",
-            "Preset_WarmVoice",
+            "Warm Voice",
             p(
                 12.0,
                 vec![
@@ -70,7 +69,7 @@ pub fn builtin_presets() -> Vec<(&'static str, &'static str, Preset)> {
         ),
         (
             "stream",
-            "Preset_Streaming",
+            "Streaming",
             p(
                 18.0,
                 vec![
@@ -117,9 +116,7 @@ impl Controller {
         notify: Arc<dyn Fn() + Send + Sync>,
         devices_dirty: Arc<AtomicBool>,
     ) -> Shared {
-        let mut settings = store.load_settings();
-        crate::i18n::set_language(&settings.language);
-        settings.language = crate::i18n::current().to_string();
+        let settings = store.load_settings();
         let presets = store.load_presets();
         let profiles = store.load_profiles();
         let engine = Engine::spawn(
@@ -210,9 +207,6 @@ impl Controller {
         let before = self.settings.clone();
         f(&mut self.settings);
         if self.settings != before {
-            if self.settings.language != before.language {
-                crate::i18n::set_language(&self.settings.language);
-            }
             if !self.settings.unlock_limit {
                 let max = self.settings.max_gain_db();
                 self.settings.sound.gain_db = self.settings.sound.gain_db.min(max);
@@ -286,7 +280,7 @@ impl Controller {
             PresetId::Builtin(b) => builtin_presets()
                 .into_iter()
                 .find(|(i, _, _)| i == b)
-                .map(|(_, k, _)| tr(k))
+                .map(|(_, label, _)| label.to_string())
                 .unwrap_or_default(),
             PresetId::User(n) => n.clone(),
         }
@@ -327,7 +321,7 @@ impl Controller {
     pub fn save_preset_as(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(tr("Msg_PresetNameRequired"));
+            return Err("Preset name is required.".into());
         }
         // Keep the existing spelling when overwriting case-insensitively.
         let name = self
@@ -354,10 +348,10 @@ impl Controller {
     pub fn rename_preset(&mut self, old: &str, new: &str) -> Result<(), String> {
         let new = new.trim();
         if new.is_empty() {
-            return Err(tr("Msg_PresetNameRequired"));
+            return Err("Preset name is required.".into());
         }
         if new != old && self.preset_exists(new) && !old.eq_ignore_ascii_case(new) {
-            return Err(crate::i18n::trf("Msg_PresetExists", &[&new]));
+            return Err(format!("A preset named \"{new}\" already exists."));
         }
         let Some(mut p) = self.presets.iter().find(|p| p.name == old).cloned() else {
             return Ok(());
@@ -423,7 +417,7 @@ impl Controller {
     pub fn save_profile_as(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(tr("Msg_DeviceProfileNameRequired"));
+            return Err("Device profile name is required.".into());
         }
         let name = self
             .profiles

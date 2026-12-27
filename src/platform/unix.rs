@@ -20,7 +20,7 @@ fn socket_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let user = std::env::var("USER").unwrap_or_default();
-    dir.join(format!("easymicbooster-{user}.sock"))
+    dir.join(format!("dynamicx-{user}.sock"))
 }
 
 /// Returns `None` if another instance runs (after asking it to show its window).
@@ -43,21 +43,10 @@ pub fn acquire_single_instance(on_show: impl Fn() + Send + 'static) -> Option<In
     Some(InstanceGuard { path })
 }
 
-pub fn set_main_window(_: isize) {}
+pub fn trim_working_set() {}
 
-/// egui cannot bring back a hidden window here, so the app minimizes instead.
-pub const SUPPORTS_HIDE: bool = false;
-
-pub fn show_main_window() -> bool {
-    false
-}
-
-pub fn hide_main_window() -> bool {
-    false
-}
-
-pub fn main_window_visible() -> bool {
-    true
+pub fn read_clipboard_text() -> Option<String> {
+    None
 }
 
 /// Devices are polled by the audio supervisor on these platforms.
@@ -70,32 +59,41 @@ fn autostart_file() -> Option<PathBuf> {
     Some(
         dirs::config_dir()?
             .join("autostart")
-            .join("EasyMICBooster.desktop"),
+            .join("Dynamicx.desktop"),
     )
 }
 
 #[cfg(target_os = "macos")]
 fn autostart_file() -> Option<PathBuf> {
-    Some(
-        dirs::home_dir()?
-            .join("Library/LaunchAgents/io.github.seiyafunaokajp.easymicbooster.plist"),
-    )
+    Some(dirs::home_dir()?.join("Library/LaunchAgents/io.github.shabriafrizal.dynamicx.plist"))
 }
 
-fn autostart_contents() -> Option<String> {
+fn autostart_contents(start_minimized: bool) -> Option<String> {
     let exe = super::exe_path()?;
     let exe = exe.display();
     #[cfg(not(target_os = "macos"))]
+    let exec = if start_minimized {
+        format!("\"{exe}\" --minimized")
+    } else {
+        format!("\"{exe}\"")
+    };
+    #[cfg(not(target_os = "macos"))]
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Easy MIC Booster\nExec=\"{exe}\" --minimized\n\
+        "[Desktop Entry]\nType=Application\nName=Dynamicx\nExec={exec}\n\
          X-GNOME-Autostart-enabled=true\nTerminal=false\n"
     );
+    #[cfg(target_os = "macos")]
+    let args = if start_minimized {
+        format!("<string>{exe}</string><string>--minimized</string>")
+    } else {
+        format!("<string>{exe}</string>")
+    };
     #[cfg(target_os = "macos")]
     let text = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
          \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
-         <key>Label</key><string>io.github.seiyafunaokajp.easymicbooster</string>\
-         <key>ProgramArguments</key><array><string>{exe}</string><string>--minimized</string></array>\
+         <key>Label</key><string>io.github.shabriafrizal.dynamicx</string>\
+         <key>ProgramArguments</key><array>{args}</array>\
          <key>RunAtLoad</key><true/></dict></plist>\n"
     );
     Some(text)
@@ -105,10 +103,11 @@ pub fn autostart_enabled() -> bool {
     autostart_file().is_some_and(|p| p.exists())
 }
 
-pub fn set_autostart(enable: bool) -> Result<(), String> {
-    let path = autostart_file().ok_or("no config directory")?;
+pub fn set_autostart(enable: bool, start_minimized: bool) -> Result<(), String> {
+    let path = autostart_file().ok_or("No config directory available.")?;
     if enable {
-        let text = autostart_contents().ok_or_else(|| crate::i18n::tr("Msg_StartupPathFailed"))?;
+        let text = autostart_contents(start_minimized)
+            .ok_or_else(|| "Could not resolve Dynamicx executable path.".to_string())?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -119,9 +118,9 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
     }
 }
 
-pub fn refresh_autostart_path() {
+pub fn refresh_autostart_path(start_minimized: bool) {
     if autostart_enabled() {
-        if let (Some(path), Some(text)) = (autostart_file(), autostart_contents()) {
+        if let (Some(path), Some(text)) = (autostart_file(), autostart_contents(start_minimized)) {
             if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
                 let _ = std::fs::write(path, text);
             }

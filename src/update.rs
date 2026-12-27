@@ -3,9 +3,8 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-pub const RELEASES_URL: &str = "https://github.com/SeiyaFunaokaJP/Easy-MIC-Booster/releases";
-const API_URL: &str =
-    "https://api.github.com/repos/SeiyaFunaokaJP/Easy-MIC-Booster/releases/latest";
+pub const RELEASES_URL: &str = "https://github.com/shabriafrizal/Dynamicx/releases";
+const API_URL: &str = "https://api.github.com/repos/shabriafrizal/Dynamicx/releases/latest";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateState {
@@ -61,7 +60,7 @@ pub fn check(state: Arc<Mutex<UpdateState>>, notify: Arc<dyn Fn() + Send + Sync>
                     .get(API_URL)
                     .header(
                         "User-Agent",
-                        concat!("EasyMICBooster/", env!("CARGO_PKG_VERSION")),
+                        concat!("Dynamicx/", env!("CARGO_PKG_VERSION")),
                     )
                     .header("Accept", "application/vnd.github+json")
                     .call()?;
@@ -89,9 +88,9 @@ mod tests {
 
     #[test]
     fn compares_versions() {
-        assert!(is_newer("v2.0.1", "2.0.0"));
-        assert!(is_newer("v2.1", "2.0.9"));
-        assert!(!is_newer("v2.0.0", "2.0.0"));
-        assert!(!is_newer("v1.9.9", "2.0.0"));
+        assert!(is_newer("v2.1.1", "2.1.0"));
+        assert!(is_newer("v2.2", "2.1.9"));
+        assert!(!is_newer("v2.1.0", "2.1.0"));
+        assert!(!is_newer("v1.9.9", "2.1.0"));
     }
 }

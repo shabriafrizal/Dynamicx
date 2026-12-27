@@ -102,17 +102,6 @@ impl EqBand {
     }
 }
 
-/// What opens the quick controls (Windows). With anything but `TrayIcon`, a
-/// click on the tray icon opens the main window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum QuickControls {
-    #[default]
-    TrayIcon,
-    /// They open with Windows 11's Quick Settings, above them.
-    QuickSettings,
-    Nowhere,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum EqMode {
     /// Only the overall gain (v1.x "Flat Mode").
@@ -245,11 +234,10 @@ pub struct Settings {
     pub limiter_ceiling_db: f32,
     pub current_preset: Option<String>,
     pub current_device_profile: Option<String>,
-    pub language: String,
+    pub theme: String,
+    pub start_minimized: bool,
     pub check_updates: bool,
     pub close_to_tray: bool,
-    /// Windows: what opens the quick controls.
-    pub quick_controls: QuickControls,
 }
 
 impl Default for Settings {
@@ -265,10 +253,10 @@ impl Default for Settings {
             limiter_ceiling_db: -1.0,
             current_preset: None,
             current_device_profile: None,
-            language: crate::i18n::detect_system_language(),
+            theme: "neutral-dark".into(),
+            start_minimized: false,
             check_updates: true,
             close_to_tray: true,
-            quick_controls: QuickControls::default(),
         }
     }
 }
@@ -399,7 +387,10 @@ pub struct ConfigStore {
 impl ConfigStore {
     pub fn open() -> Self {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        Self::at(base.join("EasyMICBooster"))
+        let dir = base.join("Dynamicx");
+        let legacy = base.join("EasyMICBooster");
+        migrate_legacy_dir(&legacy, &dir);
+        Self::at(dir)
     }
 
     pub fn at(dir: PathBuf) -> Self {
@@ -524,6 +515,41 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Non-destructively copies Easy MIC Booster settings/presets/profiles into Dynamicx on first run.
+fn migrate_legacy_dir(src: &Path, dst: &Path) {
+    if !src.is_dir() || dst.join("settings.json").exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(dst.join("Presets"));
+    let _ = fs::create_dir_all(dst.join("DeviceProfiles"));
+    for file in ["settings.json", "config.ini"] {
+        let from = src.join(file);
+        let to = dst.join(file);
+        if from.is_file() && !to.exists() {
+            let _ = fs::copy(&from, &to);
+        }
+    }
+    for sub in ["Presets", "DeviceProfiles"] {
+        let Ok(entries) = fs::read_dir(src.join(sub)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                if let Some(name) = path.file_name() {
+                    let to = dst.join(sub).join(name);
+                    if !to.exists() {
+                        let _ = fs::copy(&path, &to);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Imports v1.x `config.ini` (written by `ConfigManager.WriteConfig`).
 fn import_legacy_ini(ini: &str, presets: &[Preset]) -> Settings {
     let mut s = Settings::default();
@@ -569,7 +595,6 @@ fn import_legacy_ini(ini: &str, presets: &[Preset]) -> Settings {
             "LastDeviceProfile" if !value.is_empty() => {
                 s.current_device_profile = Some(value.to_string())
             }
-            "Language" if !value.is_empty() => s.language = value.to_string(),
             "UpdateCheck" => s.check_updates = on,
             "NoiseSuppression" => ns = on,
             _ => {}
@@ -623,7 +648,6 @@ mod tests {
         assert!(s.sound.bands.is_empty());
         assert!((s.sound.noise_gate_db + 29.95).abs() < 1e-4);
         assert!(s.sound.noise_suppression);
-        assert_eq!(s.language, "ja");
         assert_eq!(s.current_preset.as_deref(), Some("test"));
     }
 
@@ -691,10 +715,12 @@ mod tests {
 
     #[test]
     fn store_round_trip() {
-        let dir = std::env::temp_dir().join(format!("emb-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dynamicx-test-{}", std::process::id()));
         let store = ConfigStore::at(dir.clone());
         let mut s = Settings::default();
         s.sound.gain_db = 7.0;
+        s.theme = "matcha".into();
+        s.start_minimized = true;
         store.save_settings(&s).unwrap();
         assert_eq!(store.load_settings(), s);
         store
@@ -704,5 +730,31 @@ mod tests {
         store.delete_preset("P");
         assert!(store.load_presets().is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn theme_defaults_and_legacy_dir_migrates() {
+        let s = Settings::default();
+        assert_eq!(s.theme, "neutral-dark");
+        let root = std::env::temp_dir().join(format!("dynamicx-mig-{}", std::process::id()));
+        let legacy = root.join("EasyMICBooster");
+        let dst = root.join("Dynamicx");
+        fs::create_dir_all(legacy.join("Presets")).unwrap();
+        fs::create_dir_all(legacy.join("DeviceProfiles")).unwrap();
+        fs::write(
+            legacy.join("settings.json"),
+            r#"{"boost_enabled":false,"language":"ja","quick_controls":"TrayIcon"}"#,
+        )
+        .unwrap();
+        fs::write(legacy.join("Presets/Voice.json"), r#"{"Name":"Voice"}"#).unwrap();
+        fs::write(legacy.join("DeviceProfiles/Mic.json"), r#"{"Name":"Mic"}"#).unwrap();
+        migrate_legacy_dir(&legacy, &dst);
+        let store = ConfigStore::at(dst.clone());
+        let loaded = store.load_settings();
+        assert!(!loaded.boost_enabled);
+        assert_eq!(loaded.theme, "neutral-dark");
+        assert_eq!(store.load_presets().len(), 1);
+        assert_eq!(store.load_profiles().len(), 1);
+        let _ = fs::remove_dir_all(root);
     }
 }

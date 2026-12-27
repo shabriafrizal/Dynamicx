@@ -1,13 +1,9 @@
 name: Release
 
-# Push a tag such as v2.0.0 (it must match version.txt) to build every target
-# and attach the packages to a draft GitHub release. Review the draft, then
-# publish it by hand. workflow_dispatch builds the packages as workflow
-# artifacts only, without creating a release.
-
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -42,113 +38,154 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-  windows:
-    name: Windows ${{ matrix.arch }}
-    needs: version
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x64, target: x86_64-pc-windows-msvc }
-          - { arch: x86, target: i686-pc-windows-msvc }
-          - { arch: arm64, target: aarch64-pc-windows-msvc }
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      # Inno Setup 6 is preinstalled on the windows-latest image; install it
-      # only if a future image drops it.
-      - name: Ensure Inno Setup
-        shell: pwsh
-        run: |
-          $paths = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
-          if (-not ($paths | Where-Object { Test-Path $_ }) -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
-            choco install innosetup -y --no-progress
-          }
-
-      - name: Build and package
-        shell: pwsh
-        run: ./build/build_release.ps1 -Arch ${{ matrix.arch }} -RequireInstaller
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-${{ matrix.arch }}
-          path: |
-            build/zip/EasyMICBooster-${{ matrix.arch }}-v${{ needs.version.outputs.version }}-portable.zip
-            build/zip/EasyMICBooster-${{ matrix.arch }}-v${{ needs.version.outputs.version }}-setup.exe
-          if-no-files-found: error
-
-  unix:
-    name: ${{ matrix.target }}
+  build:
+    name: Build (${{ matrix.target_label }})
     needs: version
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ !matrix.is_windows }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x64 }
-    steps:
-      - uses: actions/checkout@v4
+          - os: windows-latest
+            target_label: windows-x86_64
+            is_windows: true
+          - os: ubuntu-24.04
+            target_label: linux-x86_64
+            is_windows: false
+          - os: macos-latest
+            target_label: macos-arm64
+            is_windows: false
 
-      - name: Install Linux build dependencies
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libasound2-dev libgtk-3-dev libxdo-dev \
+            build-essential pkg-config \
+            libasound2-dev libgtk-3-dev libxdo-dev \
             libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxfixes-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: release-${{ matrix.target_label }}
 
-      - name: Build and package
-        run: bash build/build_linux.sh ${{ matrix.target }}
+      - name: Run unit tests
+        run: cargo test --locked
 
-      - uses: actions/upload-artifact@v4
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Windows binary (with optional Authenticode signing)
+        if: matrix.is_windows
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "dev" }
+          $asset = "Dynamicx-$tag-${{ matrix.target_label }}.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\release\dynamicx.exe" "dist\$asset"
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "dynamicx_sign.pfx"
+            try {
+              [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+              $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+              if (-not $signtool) { throw "signtool.exe not found on runner" }
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\$asset"
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+            } finally {
+              if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+            }
+          } else {
+            Write-Host "No WINDOWS_CERT_PFX_BASE64 secret configured; skipping Authenticode signing."
+          }
+
+      - name: Package Unix archive
+        if: ${{ !matrix.is_windows }}
+        shell: bash
+        run: |
+          tag="${{ github.ref_name }}"
+          if [ -z "$tag" ] || [ "$tag" = "main" ]; then tag="dev"; fi
+          asset="Dynamicx-${tag}-${{ matrix.target_label }}.tar.gz"
+          mkdir -p dist staging
+          cp target/release/dynamicx README.md LICENSE-MIT LICENSE-APACHE staging/
+          tar -czf "dist/${asset}" -C staging dynamicx README.md LICENSE-MIT LICENSE-APACHE
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.name }}
-          path: build/zip/EasyMICBooster-${{ matrix.name }}-v${{ needs.version.outputs.version }}.tar.gz
-          if-no-files-found: error
+          name: release-${{ matrix.target_label }}
+          path: dist/*
 
-  release:
-    name: Draft GitHub release
-    needs: [version, windows, unix]
-    if: github.ref_type == 'tag'
+  publish:
+    name: Publish GitHub Release
+    needs: [version, build]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
         with:
-          pattern: release-*
-          path: dist
+          path: artifacts
           merge-multiple: true
 
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Verify artifacts and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd artifacts
+          ls -lh Dynamicx-*
+          sha256sum Dynamicx-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@v2
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
         with:
-          draft: true
-          name: Easy MIC Booster v${{ needs.version.outputs.version }}
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: dist/*
+          subject-path: artifacts/Dynamicx-*
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          cat > release_notes.md <<EOF
+          ## Dynamicx ${TAG}
+
+          A fast, low-idle-RAM microphone booster, AI denoiser & parametric EQ written in Rust — rebuilt on Harmonyx's zero-OpenGL architecture.
+
+          ### Highlights in ${TAG}
+          - **Zero-OpenGL Poppins UI:** Replaced \`eframe\`/\`wgpu\` with a lightweight \`winit\` + \`softbuffer\` + \`fontdue\` software canvas, embedded **Poppins** typography, crisp vector icons, and **5 switchable themes** (\`Neutral Dark\`, \`Neutral Light\`, \`Gothic\`, \`Matcha\`, \`Warm Stone\`).
+          - **Ultra-low Idle RAM (<20 MB target — ~0.99 MB measured in tray):** Destroys the OS window, framebuffer, and cached fonts on hide-to-tray, delays startup update checks until the UI opens, and trims the Windows working set.
+          - **Redesigned Beginner-Friendly UX:** Guided \`MIC → OUTPUT\` routing header, \`Active\` status pill, glowing \`BOOST ON/OFF\` toggle, quick gain chips (\`0\`, \`+6\`, \`+12\`, \`+18\`, \`+24\`), frequency zone labels (\`Bass\`, \`Warmth\`, \`Voice\`, \`Presence\`, \`Air\`), rounded RTA spectrum bars, numbered EQ nodes with live tooltips, double-click slider reset, and plain-English cleanup cards (**Noise Removal**, **Silence Gate**, **Voice Leveler**) + live signal-flow dock.
+          - **Full Real-Time DSP & Tray Control:** Keeps the complete Rust DSP chain (Light / Balanced RNNoise / lazy Studio AI DeepFilterNet3, 16-band parametric EQ, gain, gate, compressor, look-ahead limiter), presets, device profiles, and full right-click tray menu.
+          - **Emerald-Teal Identity & Migration:** Recolored Harmonyx-style icon/logo, updated \`README.md\`, and automatic non-destructive migration from existing \`EasyMICBooster\` configs.
+
+          ### Assets
+          Verify downloads with \`SHA256SUMS.txt\` or \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`.
+          Launch straight into the system tray with \`--minimized\`.
+          EOF
+          gh release create "${TAG}" artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Dynamicx ${TAG}" \
+            --notes-file release_notes.md

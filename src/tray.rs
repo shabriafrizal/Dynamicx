@@ -1,8 +1,5 @@
-//! Tray icon with quick controls. The menu is rebuilt from the controller state
-//! whenever it changes, on the thread that owns the tray (the UI thread on
-//! Windows/macOS, a GTK thread on Linux). Menu actions go straight to the
-//! controller, so they work while the window is hidden. On Windows a left
-//! click opens the quick controls instead (flyout.rs).
+//! Tray icon with quick controls. Rebuilds the context menu from controller
+//! state whenever it changes so full control works while the main window is destroyed.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -13,11 +10,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use crate::audio::EngineStatus;
 use crate::config::{EqMode, DEFAULT_DEVICE_ID};
 use crate::controller::{builtin_presets, lock, PresetId, Shared};
-use crate::i18n::{tr, trf};
 
-/// Callbacks into the app that the tray needs.
 pub struct TrayHooks {
     pub controller: Shared,
+    pub toggle_window: Box<dyn Fn() + Send + Sync>,
     pub show_window: Box<dyn Fn() + Send + Sync>,
     pub exit: Box<dyn Fn() + Send + Sync>,
 }
@@ -35,7 +31,7 @@ enum Action {
     Profile(String),
     Input(String),
     Output(String),
-    Open,
+    Toggle,
     Exit,
 }
 
@@ -53,18 +49,14 @@ thread_local! {
 }
 
 fn load_icons() -> (Icon, Icon) {
-    let img = image::load_from_memory_with_format(
-        include_bytes!("../assets/App.ico"),
-        image::ImageFormat::Ico,
-    )
-    .map(|i| {
-        i.resize(32, 32, image::imageops::FilterType::Lanczos3)
-            .to_rgba8()
-    })
-    .unwrap_or_else(|_| image::RgbaImage::from_pixel(32, 32, image::Rgba([139, 92, 246, 255])));
+    let img = image::load_from_memory(include_bytes!("../res/icon.png"))
+        .map(|i| {
+            i.resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+                .to_rgba8()
+        })
+        .unwrap_or_else(|_| image::RgbaImage::from_pixel(32, 32, image::Rgba([16, 185, 129, 255])));
     let (w, h) = img.dimensions();
     let on = img.clone().into_raw();
-    // Dimmed, desaturated variant while boost is off or audio is not running.
     let off: Vec<u8> = on
         .chunks_exact(4)
         .flat_map(|p| {
@@ -84,7 +76,7 @@ pub fn create(hooks: TrayHooks) {
     let (icon_on, icon_off) = load_icons();
     let tray = match TrayIconBuilder::new()
         .with_icon(icon_on.clone())
-        .with_tooltip("Easy MIC Booster")
+        .with_tooltip("Dynamicx")
         .with_menu_on_left_click(false)
         .build()
     {
@@ -118,50 +110,23 @@ pub fn create(hooks: TrayHooks) {
         refresh();
     }));
     TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| match e {
-        // Windows: a click opens the quick controls, as the system's tray
-        // icons do (unless turned off in Settings); a double click opens the window.
-        #[cfg(windows)]
         TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
-            rect,
             ..
         } => {
-            if !crate::flyout::opens_from_tray() {
-                if let Some(h) = HOOKS.get() {
-                    (h.show_window)();
-                }
-                return;
+            if let Some(h) = HOOKS.get() {
+                (h.toggle_window)();
             }
-            let x = rect.position.x + rect.size.width as f64 / 2.0;
-            let y = rect.position.y + rect.size.height as f64 / 2.0;
-            crate::flyout::toggle(x.round() as i32, y.round() as i32);
         }
-        #[cfg(windows)]
         TrayIconEvent::DoubleClick {
             button: MouseButton::Left,
             ..
         } => {
-            crate::flyout::hide();
             if let Some(h) = HOOKS.get() {
                 (h.show_window)();
             }
         }
-        #[cfg(not(windows))]
-        TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        }
-        | TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        } => {
-            if let Some(h) = HOOKS.get() {
-                (h.show_window)();
-            }
-        }
-        // Make sure the menu is current right before it can be opened.
         TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } => refresh(),
         _ => {}
     }));
@@ -170,7 +135,7 @@ pub fn create(hooks: TrayHooks) {
 fn run(action: Action) {
     let Some(h) = HOOKS.get() else { return };
     match action {
-        Action::Open => (h.show_window)(),
+        Action::Toggle => (h.toggle_window)(),
         Action::Exit => (h.exit)(),
         a => {
             let mut c = lock(&h.controller);
@@ -186,17 +151,14 @@ fn run(action: Action) {
                 Action::Profile(n) => c.apply_profile(&n),
                 Action::Input(id) => c.set_input(&id),
                 Action::Output(id) => c.set_output(&id),
-                Action::Open | Action::Exit => {}
+                Action::Toggle | Action::Exit => {}
             }
-            // Tray changes are discrete: write them out right away.
             c.save_now();
         }
     }
 }
 
-/// Rebuilds the menu if the controller changed since the last build.
-/// Must run on the tray's thread. Tray events can arrive while a tray call
-/// below waits on Explorer; such a nested call does nothing.
+/// Rebuilds the menu if controller or audio engine state changed.
 pub fn refresh() {
     let Some(h) = HOOKS.get() else { return };
     STATE.with(|cell| {
@@ -224,23 +186,23 @@ pub fn refresh() {
 
         let status_text = match &status {
             EngineStatus::Running { .. } if s.boost_enabled => {
-                trf("Tray_StatusBoost", &[&format_db(s.sound.gain_db)])
+                format!("Boost {}", format_db(s.sound.gain_db))
             }
-            EngineStatus::Running { .. } => tr("Status_Bypassed"),
-            EngineStatus::MissingDevice { .. } => tr("Status_DeviceMissing"),
-            EngineStatus::Error(_) => tr("Status_Error"),
-            EngineStatus::Starting => tr("Status_Starting"),
-            EngineStatus::Idle => tr("Status_ChooseOutput"),
+            EngineStatus::Running { .. } => "Bypassed".into(),
+            EngineStatus::MissingDevice { .. } => "Device missing".into(),
+            EngineStatus::Error(_) => "Audio error".into(),
+            EngineStatus::Starting => "Starting...".into(),
+            EngineStatus::Idle => "Choose output".into(),
         };
         let _ = menu.append(&MenuItem::new(
-            format!("Easy MIC Booster — {status_text}"),
+            format!("Dynamicx — {status_text}"),
             false,
             None,
         ));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&CheckMenuItem::with_id(
             act(Action::Boost(!s.boost_enabled)),
-            tr("Tray_Boost"),
+            "Boost Enabled",
             true,
             s.boost_enabled,
             None,
@@ -248,14 +210,13 @@ pub fn refresh() {
         let ns = s.sound.noise_suppression;
         let _ = menu.append(&CheckMenuItem::with_id(
             act(Action::NoiseSuppression(!ns)),
-            tr("Tray_NoiseSuppression"),
+            "Noise Suppression",
             true,
             ns,
             None,
         ));
 
-        // Gain
-        let gain = Submenu::new(trf("Tray_Gain", &[&format_db(s.sound.gain_db)]), true);
+        let gain = Submenu::new(format!("Gain ({})", format_db(s.sound.gain_db)), true);
         let _ = gain.append(&MenuItem::with_id(
             act(Action::GainStep(3.0)),
             "+3 dB",
@@ -264,7 +225,7 @@ pub fn refresh() {
         ));
         let _ = gain.append(&MenuItem::with_id(
             act(Action::GainStep(-3.0)),
-            "−3 dB",
+            "-3 dB",
             true,
             None,
         ));
@@ -289,26 +250,22 @@ pub fn refresh() {
             } else {
                 EqMode::Equalizer
             })),
-            tr("Tray_UseEq"),
+            "Use Equalizer",
             !s.sound.bands.is_empty() || eq_on,
             eq_on,
             None,
         ));
         let _ = menu.append(&gain);
 
-        // Presets
         let current = c.current_preset();
         let modified = c.preset_modified();
         let presets = Submenu::new(
             match &current {
                 Some(id) => {
                     let mark = if modified { " *" } else { "" };
-                    trf(
-                        "Tray_PresetCurrent",
-                        &[&format!("{}{mark}", c.preset_label(id))],
-                    )
+                    format!("Preset: {}{mark}", c.preset_label(id))
                 }
-                None => tr("Tray_Presets"),
+                None => "Presets".into(),
             },
             true,
         );
@@ -326,12 +283,12 @@ pub fn refresh() {
         if !c.presets.is_empty() {
             let _ = presets.append(&PredefinedMenuItem::separator());
         }
-        for (bid, key, _) in builtin_presets() {
+        for (bid, label, _) in builtin_presets() {
             let id = PresetId::Builtin(bid);
             let checked = current.as_ref() == Some(&id);
             let _ = presets.append(&CheckMenuItem::with_id(
                 act(Action::Preset(id)),
-                tr(key),
+                label,
                 true,
                 checked,
                 None,
@@ -341,11 +298,10 @@ pub fn refresh() {
 
         let _ = menu.append(&PredefinedMenuItem::separator());
 
-        // Devices
         let devices = c.devices();
         if !c.profiles.is_empty() {
             let active = c.active_profile().map(|p| p.name.clone());
-            let sub = Submenu::new(tr("Tray_DeviceProfiles"), true);
+            let sub = Submenu::new("Device Profiles", true);
             for p in &c.profiles {
                 let checked = active.as_deref() == Some(p.name.as_str());
                 let _ = sub.append(&CheckMenuItem::with_id(
@@ -358,7 +314,7 @@ pub fn refresh() {
             }
             let _ = menu.append(&sub);
         }
-        let device_menu = |title: String,
+        let device_menu = |title: &str,
                            list: &[crate::audio::DeviceInfo],
                            default: Option<&str>,
                            current: &str,
@@ -369,8 +325,8 @@ pub fn refresh() {
                 .and_then(|d| list.iter().find(|x| x.id == d))
                 .map(|x| x.name.as_str());
             let label = match default_name {
-                Some(n) => trf("Device_Default", &[&n]),
-                None => tr("Device_Default_None"),
+                Some(n) => format!("Default ({n})"),
+                None => "System Default".into(),
             };
             let mk = |id: &str| {
                 if input {
@@ -399,7 +355,7 @@ pub fn refresh() {
             sub
         };
         let input_sub = device_menu(
-            tr("Tray_Input"),
+            "Input Device",
             &devices.inputs,
             devices.default_input.as_deref(),
             &s.input_device_id,
@@ -407,7 +363,7 @@ pub fn refresh() {
             &mut act,
         );
         let output_sub = device_menu(
-            tr("Tray_Output"),
+            "Output Device",
             &devices.outputs,
             devices.default_output.as_deref(),
             &s.output_device_id,
@@ -419,22 +375,19 @@ pub fn refresh() {
 
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id(
-            act(Action::Open),
-            tr("Menu_Open"),
+            act(Action::Toggle),
+            "Show / Hide",
             true,
             None,
         ));
         let _ = menu.append(&MenuItem::with_id(
             act(Action::Exit),
-            tr("Menu_Exit"),
+            "Quit Dynamicx",
             true,
             None,
         ));
 
-        let tooltip = format!(
-            "Easy MIC Booster — {status_text}{}",
-            if ns { " · NS" } else { "" }
-        );
+        let tooltip = format!("Dynamicx — {status_text}{}", if ns { " · NS" } else { "" });
         let on = running && s.boost_enabled;
         drop(c);
 
