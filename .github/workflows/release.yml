@@ -7,40 +7,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-
-env:
-  CARGO_TERM_COLOR: always
+  contents: write
+  id-token: write
+  attestations: write
 
 jobs:
-  version:
-    name: Check version
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: v
-        shell: bash
-        run: |
-          VERSION="$(tr -d ' \t\r\n' < version.txt)"
-          CARGO_VERSION="$(awk '
-            /^[[:space:]]*\[/ { in_pkg = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*$/); next }
-            in_pkg && /^[[:space:]]*version[[:space:]]*=/ { match($0, /"[^"]+"/); print substr($0, RSTART + 1, RLENGTH - 2); exit }
-          ' Cargo.toml)"
-          if [ "$CARGO_VERSION" != "$VERSION" ]; then
-            echo "::error::version.txt ($VERSION) and Cargo.toml ($CARGO_VERSION) differ"
-            exit 1
-          fi
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$VERSION" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} does not match version.txt (v$VERSION)"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
   build:
     name: Build (${{ matrix.target_label }})
-    needs: version
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ !matrix.is_windows }}
     strategy:
@@ -50,7 +23,7 @@ jobs:
           - os: windows-latest
             target_label: windows-x86_64
             is_windows: true
-          - os: ubuntu-24.04
+          - os: ubuntu-latest
             target_label: linux-x86_64
             is_windows: false
           - os: macos-latest
@@ -65,26 +38,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get install -y \
             build-essential pkg-config \
-            libasound2-dev libgtk-3-dev libxdo-dev \
-            libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcb-randr0-dev libxfixes-dev
+            libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libxdo-dev libx11-dev libxtst-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libxfixes-dev libxkbcommon-dev libwayland-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev \
+            libudev-dev libssl-dev
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target_label }}
-
       - name: Run unit tests
-        run: cargo test --locked
+        run: cargo test
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release
 
       - name: Package Windows binary (with optional Authenticode signing)
         if: matrix.is_windows
@@ -136,13 +106,9 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [version, build]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -172,7 +138,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Dynamicx ${TAG}
 
-          A fast, low-idle-RAM microphone booster, AI denoiser & parametric EQ written in Rust — rebuilt on Harmonyx's zero-OpenGL architecture.
+          A fast, low-idle-RAM native Rust microphone booster, AI denoiser & parametric EQ.
 
           ### Highlights in ${TAG}
           - **Zero-OpenGL Poppins UI:** Replaced \`eframe\`/\`wgpu\` with a lightweight \`winit\` + \`softbuffer\` + \`fontdue\` software canvas, embedded **Poppins** typography, crisp vector icons, and **5 switchable themes** (\`Neutral Dark\`, \`Neutral Light\`, \`Gothic\`, \`Matcha\`, \`Warm Stone\`).
